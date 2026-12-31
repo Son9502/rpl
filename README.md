@@ -1,147 +1,168 @@
-# Wildcard
+# Role-Playing Life (RPL)
 
-A Persona-Framework personal agent, built on two layers that mirror the two loops the Persona games run on: an always-on protagonist layer for daily life, and a roster of specialized personas summoned for specific tasks.
+> Turn your life into a game you design. RPL is an MCP server and game engine that lets an AI agent track your quests, skills, and streaks, scored by rules you control and styled in any theme you want
 
-On top of those two core layers sits a Persona-native gamification layer — Protagonist Status, Arcana XP, Calendar streak, Arcs, Requests, Activities, Buffs, and Status Effects — porting vocabulary and systems directly from the games so the terminology is consistent throughout.
+**Status:** planning (v1 not started) · **License:** MIT · **Stack:** Python, MCP Python SDK, Supabase, Notion API
 
-## Getting Started
+---
 
-Expo (React Native + web) + TypeScript, backed by Supabase.
+## What it is
 
-```bash
-npm install
-cp .env.example .env   # fill in your Supabase URL, anon key, and Anthropic key
-npm run web             # or: npm run ios / npm run android
+RPL is a theme-agnostic gamification engine for real life. You log what you do ("45 minutes of guitar", "closed two issues") through any MCP-capable agent, such as Claude or Notion's agent. The engine turns those events into XP, skill levels, streaks, quest progress, and checkpoints
+
+It has three parts:
+
+- **Game engine:** the rules. XP, levels, streaks, quests, skills, shop. Pure Python, fully tested
+- **MCP server:** the tools agents call to log activity, check status, and plan the day
+- **Notifier:** a scheduled worker that checks in with you: a daily plan, streak warnings, and recaps
+
+RPL is a portfolio project built around my own Pac-Man-themed Notion system, generalized so anyone can bring their own theme
+
+## How it works
+
+```
+                      ┌── MCP server ─────── Claude, Notion agent, Cursor, ...
+                      │   (agents call tools)
+Game engine ──────────┤
+(rules, scoring)      └── Notifier worker ── Telegram, email, (more later)
+      │                   (runs on a schedule)
+      ▼
+Supabase Postgres ─────── Notion mirror (one-way: quests, checkpoints, daily plan)
+(source of truth)          └── shows up in Notion Calendar via date properties
 ```
 
-Run [supabase/schema.sql](supabase/schema.sql) in the Supabase SQL Editor to create the core tables with per-user RLS. Additional migration files are listed in the [SQL Migrations](#sql-migrations) section below.
+### Core design ideas
 
-### Layout
+- **The activity log is the source of truth.** Every action is an append-only event. XP, levels, and streaks are computed from the log, never edited by hand. That makes recomputing, theme switches, and corrections safe
+- **The engine scores; the agent proposes.** Agents report what happened and can suggest quests or story beats, but only the engine awards XP, within caps set by the rules
+- **Themes are files, not code.** A YAML theme renames and reskins everything (currency, levels, zones, voice) without touching the engine
+- **Tools are idempotent.** Completing a quest twice counts once. Every write carries an idempotency key
+- **You approve anything generated.** New quests or story chapters from the agent stay pending until you accept them
+
+## Game model
+
+| Entity | Purpose |
+| --- | --- |
+| **Activity Log** | Append-only events: time, activity, amount, note, source (agent, user, worker), XP awarded. Corrections are reversal events, not edits |
+| **Skills** | Name, XP, level, position on the star chart (a skill tree with prerequisites) |
+| **Hobbies** | Real activities mapped to skills with weights (guitar → Music 0.8, Discipline 0.2) |
+| **Quests** | One table with a `type`: main, side, or daily. Reward, target skills, deadline, repeatable, status |
+| **Checkpoints** | Ordered milestones in a quest line that unlock the next chapter, with a bonus |
+| **Shop** | Rewards with cost, stock, and cooldown. Streak freezes live here |
+| **Player** | Total XP, level, currency, streaks (computed) |
+| **Achievements** | Named rules, such as "7-day streak" |
+
+### Starting numbers (to be tuned after real use)
+
+- Daily target: about 100–150 XP on a solid day
+- Activities: about 10 XP per 15 focused minutes, halved after about 2 hours of the same activity in a day
+- Quests: daily 10–25, side 25–100, main 200–500; checkpoints add a bonus of about 1.5×
+- Player level: XP to next level = `100 × level^1.5`
+- Skills: a separate, slower curve so the star chart fills in over months
+- Shop prices: priced in days of effort (small reward ≈ 1 day of XP, big reward ≈ 1–2 weeks)
+
+## Day rules
+
+- A day runs from **12:00:00 AM to 11:59:59 PM** in the player's own time zone
+- Missing a day breaks a streak unless a **streak freeze** is used. Freezes are bought in the shop, with limited stock and a cooldown
+
+## MCP tools (planned)
+
+| Tool | What it does |
+| --- | --- |
+| `log_activity(activity, amount, note)` | Logs an event; the engine computes XP, skill gains, and streaks |
+| `complete_quest(quest_id)` | Marks a quest done (idempotent) |
+| `score_quest(quest_id, evidence)` | For open-ended quests: the agent picks a rubric score, the engine caps it |
+| `status()` | Level, XP to next level, streaks, recent achievements |
+| `daily_plan()` | Today's dailies, due quests, and suggestions |
+| `weekly_summary()` | Recap of the week |
+| `analyze_progress()` | Stats for the agent to turn into insight ("Music untouched for 9 days") |
+| `propose_quests()` | Agent-generated quests or story beats, pending approval |
+| `buy_item(item_id)` | Spend currency in the shop (stock and cooldown enforced) |
+| `undo(event_id)` | Adds a reversal event |
+| `get_theme()` / `list_themes()` / `switch_theme(theme)` | Theme info and switching, including the narration voice |
+| `setup_workspace(theme)` | Creates the Notion mirror databases using the theme's names |
+
+## Themes
+
+```yaml
+name: Arcade Maze
+currency: { name: Dots, icon: "•" }
+levels:
+  curve: power          # 100 × level^1.5
+  base: 100
+  exponent: 1.5
+  titles: [Rookie, Chaser, Ghost Hunter, High Scorer]
+categories:
+  - { id: music, name: Music Maze, xp_per_15_min: 10 }
+  - { id: coding, name: Code Maze, xp_per_task: 25 }
+shop:
+  - { id: freeze, name: Power Pellet (Streak Freeze), cost: 150, stock: 2, cooldown_days: 7 }
+achievements:
+  - { id: streak_7, name: Perfect Week, rule: "streak >= 7" }
+voice: "Upbeat arcade announcer, short lines, retro slang"
+```
+
+- Theme files are checked against a JSON Schema; invalid themes fail with a clear error
+- Renaming or removing a category mid-game requires a mapping step so progress is never lost
+- **IP note:** you can build a theme around any game for your own use, but RPL only ships original, generic themes (Arcade, Fantasy RPG, Space, Garden). Themes based on real games are never bundled or shared
+
+## Using it
+
+| Client | How | Notes |
+| --- | --- | --- |
+| **Claude Desktop / Claude Code** | Local server (stdio) | Easiest for development |
+| **Claude (web, desktop, mobile)** | Remote custom connector | Needs the hosted server; works on any Claude plan (Free allows one custom connector) |
+| **Notion agent / Custom Agents** | Custom MCP connection | Business or Enterprise plan; can run on a schedule |
+| **Others (Cursor, ChatGPT, ...)** | Standard MCP | Any MCP client should work |
+
+A Claude skill with "house rules" (log when I mention finishing something, speak in the theme's voice, ask before logging anything vague) makes logging feel automatic
+
+## Check-ins
+
+The notifier is a separate scheduled process that uses the same engine:
+
+- Daily plan each morning
+- Streak warnings before the day ends
+- Level-ups, checkpoint unlocks, and quest deadlines
+- Weekly recap
+
+Guardrails: quiet hours, a daily message cap, opt-out per message type, and encouraging wording ("Pick up where you left off", never "You failed")
+
+## Privacy
+
+- Activity logs can be personal. Data stays in your own Supabase project and Notion workspace
+- The server makes **no LLM calls of its own**; your agent does the thinking with your data
+- The public demo uses made-up sample data only
+
+## Project layout (planned)
 
 ```
-App.tsx                          Tab shell + auth gate + PASSWORD_RECOVERY handler
-src/screens/
-  AuthScreen.tsx                 Sign-in / sign-up / forgot-password (three screen states)
-  ResetPasswordScreen.tsx        Shown on PASSWORD_RECOVERY event; updates password
-  HomeScreen.tsx                 Today's schedule, open tasks, overdue Confidant nudges
-  ConfidantsScreen.tsx           Relationship list; opens ConfidantDetailScreen as slide modal
-  ConfidantDetailScreen.tsx      Per-confidant: log-contact, follow-ups, queued questions, delete
-  ChatScreen.tsx                 Protagonist agent chat (Anthropic API, full history, Enter-to-submit on web)
-src/data/
-  tasks.ts                       listTasks / createTask / completeTask / deleteTask
-  schedule.ts                    listTodaysEvents / createEvent
-  confidants.ts                  listConfidants / createConfidant / logContact / updateFollowUps / updateQuestionsQueued / deleteConfidant / listOverdueConfidants
-  eventLog.ts                    logEvent (central write for all completion events)
-src/personas/registry.ts         All persona definitions (arcana, domain, system prompt, rank gating)
-src/progression/index.ts         Rank / XP math derived from event_log completions
-src/router/handoff.ts            Builds persona session context from a task; writes completions back
-src/lib/supabase.ts              Supabase client (detectSessionInUrl: Platform.OS === 'web')
-src/lib/anthropic.ts             sendChatMessage — proxies via Supabase Edge Function (claude-sonnet-5, handles extended thinking blocks)
-src/types/index.ts               Shared TypeScript types + EventLogType union
-supabase/schema.sql              Core schema: tasks, schedule_events, confidants, event_log, persona_progression
-supabase/functions/chat/index.ts Server-side Anthropic API proxy (avoids browser CORS; reads ANTHROPIC_API_KEY from Supabase secret)
+rpl/
+├── engine/        # rules, scoring, levels, streaks (no I/O)
+├── storage/       # Supabase repository + Notion mirror
+├── mcp_server/    # MCP tools
+├── notifier/      # scheduled jobs + channel adapters
+├── themes/        # built-in themes + JSON Schema
+├── scripts/       # import from an existing Notion system
+├── evals/         # LLM tool-use evals
+└── tests/
 ```
 
-## Concept
+## Testing
 
-### Layer 1 — Protagonist Layer
+- Unit tests for every rule: XP math, level curves, streaks, freezes, caps, idempotency
+- Property tests for recompute-from-log (same log → same state)
+- LLM evals: does the agent log the right thing? ("I plan to run tomorrow" should **not** be logged)
 
-Always on; what the user opens first. Owns the daily-life loop:
+## Roadmap
 
-- **Schedule** — today's events
-- **Task list** — open tasks with optional persona assignment; Requests (is_request = true) route to a mandatory persona and award double XP
-- **Confidant Log** — per-person notes: last-contact date, follow-ups owed, queued questions; overdue nudges surface in the home screen
-- **Central event log** — single source of truth; both feeds persona sessions with context and gets written back to on completion
+See [docs/ROADMAP.md](docs/ROADMAP.md) and [docs/decisions.md](docs/decisions.md)
 
-A single, un-themed protagonist agent handles the chat — no arcana skin — because it needs to be fast, reliable, and useful standalone from day one.
+## Contributing
 
-### Layer 2 — Persona Roster
+Contributions are welcome, especially new themes. See CONTRIBUTING.md (coming with v1)
 
-Summoned from inside the protagonist layer, not opened cold. Tapping a task opens the matched persona pre-loaded with context the protagonist layer already has (deadline, prior completions, related notes). Session ends → task marked done, event logged, persona XP ticks up.
+## License
 
-| Arcana | Domain |
-|---|---|
-| Magician | Coding |
-| Empress | Creative / writing |
-| Chariot | Execution & discipline |
-| Hierophant | Research |
-| Hermit | Personal organization |
-| Justice | Rules / regulated advisory (static, non-rank-gated) |
-
-### Layer 3 — Gamification (Persona-Native)
-
-All vocabulary matches the games.
-
-| Concept | What it does |
-|---|---|
-| **Protagonist Status** | The user's own stat sheet — overall level, Arcana XP bars, Calendar streak |
-| **Arcana** | Five task categories (Power, Thinking, Spirit, Hustle, Social) that route to a persona |
-| **Calendar** | Consecutive-day streak tracked via daily `calendar_day` event log entries |
-| **Activities** | Real-life free-time blocks (Reading, Training, Coding…) that award Arcana XP with a single tap; 4-hour cooldown per type |
-| **Arcs** | Multi-step goals spanning several days; Confidant Arc when tied to a relationship |
-| **Requests** | Single-sitting harder tasks (Mementos-style); mandatory persona, double XP |
-| **Buffs** | Positive milestone unlocks (first task, first arc, 7-day Calendar streak, first evolution…) |
-| **Status Effects** | Named, recoverable setbacks — "Fatigued" on streak break, "Dormant — [Arcana]" on 7-day inactivity; framed as resolvable exactly as the games do |
-| **Velvet Room** | Central hub housing Protagonist Status, Persona Roster, and Compendium |
-
-**Example day**: open the app, see today's schedule plus a nudge ("haven't talked to [contact] in two weeks"). Tap a Chariot task → PersonaSessionScreen opens pre-loaded with context. Session ends → task done, event logged, Chariot XP ticks up, Power Arcana XP on Protagonist Status increments. Log "Training" in Activities → Power Arcana gets +15 XP and clears a "Dormant — Power" Status Effect if one was active.
-
-## Build Order
-
-> **MVP:** the near-term target is a gamified, Notion-style workspace with an agent that can act and a working progression loop. See [MVP.md](MVP.md) for scope, data model, milestones and the acceptance demo. The phases below are the long-term roadmap.
-
-| # | Phase | Status |
-|---|---|---|
-| 1 | **Protagonist Layer Core** — auth, schedule, tasks, Chat → Anthropic API, react-navigation | Complete |
-| 2 | **Confidant Log** — add confidant form, log-contact, detail screen, overdue nudges | Complete |
-| 3 | **First Persona Hand-Off** — task detail → persona picker → PersonaSessionScreen | Scaffolded (hand-off functions written; no screen yet) |
-| 4 | **Velvet Room** — Roster (10-slot cap), Compendium (release / re-summon), Justice always-on | Not started |
-| 5 | **Evolution** — rank threshold or breakthrough flag triggers evolved system prompt | Not started |
-| 6 | **Fusion** — compose two personas; both must be rank 3+ | Not started |
-| 7 | **Justice Persona** — disclaimer banner, source citations, non-rank-gated | Scaffolded |
-| 8 | **Protagonist Status & Calendar** — ProtagonistStatusScreen, Arcana XP breakdown, Calendar streak | Not started |
-| 9 | **Arcs & Requests** — arcs + arc_stages tables, ArcScreen, ArcDetailScreen, Confidant Arc variant | Not started |
-| 10 | **Activities, Buffs & Status Effects** — 15 Activities, milestone Buffs gallery, Status Effect engine | Not started |
-| 11 | **Expo Push Notifications** — Calendar reminders, Confidant nudges, Status Effect alerts, Arc deadlines | Not started |
-
-## SQL Migrations
-
-Only `supabase/schema.sql` exists today; the other files below are planned and will be added with their phase.
-
-| File | Creates / Alters | Phase |
-|---|---|---|
-| `supabase/schema.sql` | tasks, schedule_events, confidants, event_log, persona_progression + RLS | 1 |
-| `supabase/phase4-compendium.sql` | ALTER persona_progression: status, last_context, released_at | 4 |
-| `supabase/phase5-tasks.sql` | ALTER tasks: is_breakthrough | 5 |
-| `supabase/phase9-arcs.sql` | CREATE arcs, arc_stages; ALTER tasks: is_request | 9 |
-| `supabase/phase10-gamification.sql` | CREATE buffs, status_effects | 10 |
-| `supabase/phase11-notifications.sql` | CREATE user_settings (push_token, notification prefs) | 11 |
-
-## Supabase Configuration
-
-- **Email auth**: enabled (Supabase Dashboard → Authentication → Providers → Email)
-- **Site URL**: your Expo web origin (e.g. `http://localhost:8081`)
-- **Redirect URL**: same origin — Supabase appends `#access_token=...&type=recovery` to it on password reset
-- **`detectSessionInUrl`**: set to `Platform.OS === 'web'` in `src/lib/supabase.ts` so the `PASSWORD_RECOVERY` event fires on web but doesn't cause issues on native
-
-## Technical Architecture
-
-| Component | Role |
-|---|---|
-| Protagonist data store | Schedule, tasks, Confidant Log, and the central event log — single source of truth both layers read and write |
-| Persona modules | Per-arcana system prompt, tool-permission set, and rank-tier variants in `src/personas/registry.ts` |
-| Progression store | Per-user, per-persona rank/XP, evolution flags — sourced from the protagonist event log |
-| Router / hand-off layer | Passes context from a tapped task into the right persona session; writes results back on completion |
-| Velvet Room | Persona selection, Roster, Compendium, and Protagonist Status — presentation layer for both persona layers |
-| Protagonist Status engine | Arcana XP grouped from persona_progression; Calendar streak from consecutive `calendar_day` event_log entries |
-| Gamification engine | Activity cooldown checks, Buff milestone detection, Status Effect auto-apply/clear logic |
-
-## Relationship to the AI Flight Planning Assistant
-
-House it as the static, non-rank-gated Justice persona. Safety-adjacent domains should not have capability that scales with a usage-based trust meter — Justice is always summoned at the same tier.
-
-## Form Factor
-
-- **Primary**: cross-platform app (iOS + Android + web via Expo), not a browser extension. The protagonist layer needs to be checked every morning, which needs native notifications and easy daily access.
-- **Notifications**: Expo's native notification stack throughout — no third-party service.
-- **Secondary (later)**: a lightweight browser extension for quick capture — jot a task, log a note, or summon a persona without leaving what you're doing. An accelerant added after the core app works.
+MIT
