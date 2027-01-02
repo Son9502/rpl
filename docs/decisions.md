@@ -71,6 +71,27 @@ Decisions are listed newest-last. Each has the date, what was decided, and why
 
 - **Decided:** MIT, open to contributions, themes first
 
+## 2027-01-02: State is computed as of a given time
+
+- **Decided:** `compute_state` takes a timezone-aware `as_of` and ignores events after it
+- **Why:** the engine has no clock, so the caller passes the time in. The same log and `as_of` always give the same state, and past states can be replayed
+
+## 2027-01-02: Quest deadlines are stored but not enforced
+
+- **Decided:** quests have an optional `deadline`. Completing a quest after it is still allowed and scores normally
+- **Why:** the penalty for a late quest (less XP, expiry, nothing) is a game-design choice that needs real use first. Storing the date now lets the Notion mirror and notifier show it
+- **Revisit:** when deciding the notifier's deadline reminders
+
+## 2027-01-02: Streak freezes before the shop
+
+- **Decided:** the engine accepts `freeze_used` events. A frozen day keeps a streak alive without adding to it, and each day can be frozen only once. Buying freezes, stock, cooldowns and currency are not modelled yet
+- **Why:** streaks are v1 and the shop is v1.x. Later, the shop can emit `freeze_used` events without changing the streak rules
+
+## 2027-01-02: Placeholder skill curve
+
+- **Decided:** XP to the next skill level is `150 × level^1.6`, set in `Rules.skill_curve`
+- **Why:** skills need a slower curve than the player level (`100 × level^1.5`) so the star chart fills in over months. The numbers are a placeholder until two weeks of real use
+
 ## Open decisions
 
 - Hosting provider for the server and notifier
