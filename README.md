@@ -2,7 +2,7 @@
 
 > Turn your life into a game you design. RPL is an MCP server and game engine that lets an AI agent track your quests, skills, and streaks, scored by rules you control and styled in any theme you want
 
-**Status:** planning (v1 not started) · **License:** MIT · **Stack:** Python, MCP Python SDK, Supabase, Notion API
+**Status:** v1 in progress (engine) · **License:** MIT · **Stack:** Python, MCP Python SDK, Supabase, Notion API
 
 ---
 
@@ -147,6 +147,16 @@ rpl/
 ├── scripts/       # import from an existing Notion system
 ├── evals/         # LLM tool-use evals
 └── tests/
+```
+
+## Development
+
+Needs [uv](https://docs.astral.sh/uv/) and Python 3.12+.
+
+```sh
+uv sync              # install dev dependencies into .venv
+uv run pytest        # unit + property tests
+uv run ruff check .  # lint
 ```
 
 ## Testing
